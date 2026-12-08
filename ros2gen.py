@@ -40,7 +40,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 def BEGIN_(tag: str) -> str:
     return f">>> ros2gen managed: {tag} (auto-generated, do not edit) >>>"
@@ -1915,6 +1915,17 @@ After that, every commit fixes and stages the build files automatically,
 and GitHub fails any push or pull request whose build files are out of date.""")
 
 
+def cmd_ui(a) -> None:
+    """Open the dashboard. The UI lives in the optional ros2gen_ui package so the
+    core tool stays a single standard-library file."""
+    try:
+        from ros2gen_ui.app import run
+    except ImportError:
+        die("the dashboard is not installed. Install it with:\n"
+            "  pipx install --system-site-packages 'ros2gen[ui] @ git+https://github.com/ydkishore30/ros2gen'")
+    run(port=a.port, demo=a.demo, open_browser=not a.no_browser, workspace=a.workspace)
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="ros2gen", description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1968,6 +1979,13 @@ def main(argv=None) -> None:
     w.add_argument("--all", action="store_true")
     w.add_argument("--interval", type=float, default=1.0)
     w.set_defaults(func=cmd_watch)
+
+    u = sub.add_parser("ui", help="open the dashboard in your browser (needs: pip install 'ros2gen[ui]')")
+    u.add_argument("--port", type=int, default=8642)
+    u.add_argument("--demo", action="store_true", help="fake robot graph, no ROS needed (to try the UI)")
+    u.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
+    u.add_argument("--workspace", default=None, help="workspace root (default: current dir)")
+    u.set_defaults(func=cmd_ui)
 
     a = ap.parse_args(argv)
     if a.cmd == "add" and a.what not in ("launch",) and not a.names:

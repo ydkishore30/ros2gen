@@ -4,15 +4,24 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ros2gen"
-version = "0.3.0"
+version = "0.4.0"
 description = "Stop hand-editing CMakeLists.txt, package.xml and setup.py in ROS 2"
 readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "Apache-2.0" }
 classifiers = ["Programming Language :: Python :: 3", "Topic :: Software Development :: Code Generators"]
 
+[project.optional-dependencies]
+# Dashboard: ROS graph monitor, thread tracking, selective recording, Claude chat.
+# rclpy, rosbag2 and ros2_tracing come from your ROS install (apt), not from pip.
+ui = ["anthropic>=2.18"]
+
 [project.scripts]
 ros2gen = "ros2gen:main"
 
 [tool.setuptools]
 py-modules = ["ros2gen"]
+packages = ["ros2gen_ui"]
+
+[tool.setuptools.package-data]
+ros2gen_ui = ["static/*"]

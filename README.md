@@ -51,6 +51,27 @@ skips the hook (`--no-verify`, or never ran `install-hook`), CI catches it.
 To update the tool for everyone, run `ros2gen setup-team` again with the new version
 and commit `tools/ros2gen.py`.
 
+## Package creation
+
+Two ways, pick whichever you like:
+
+1. **Explicit:** `ros2gen new my_pkg --type cpp|python|interfaces [--nodes a b] [--deps x y]`
+2. **Automatic:** just make the folder and put code in it. `sync --all`, `watch` and
+   the team git hook turn any folder without a package.xml into a package:
+
+   | You create | It becomes |
+   |---|---|
+   | `src/arm_control/src/arm_node.cpp` | C++ package `arm_control` with node `arm_node` |
+   | `src/vision_py/vision_py/detector.py` | Python package `vision_py` with entry point `detector` (needs `def main`) |
+   | `src/robot_msgs/msg/Detection.msg` | interfaces package `robot_msgs` |
+
+   It writes `package.xml`, `CMakeLists.txt` or `setup.py`/`setup.cfg`/`resource/`/`__init__.py`,
+   and the dependencies it finds in your code. Folders up to two levels deep are checked
+   (`src/<pkg>` and `src/<group>/<pkg>`). Folders with a `COLCON_IGNORE` file, folders
+   inside an existing package, and names that are not valid ROS names (only lowercase,
+   digits, `_`) are skipped with a warning. Fill in description, maintainer and license
+   in package.xml when you get a moment.
+
 ## Typical workflow
 
 ```bash

@@ -72,7 +72,7 @@ if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
 def info(msg):
     if not QUIET:
         print(f"{C_GREEN}[ros2gen]{C_RESET} {msg}")
-def warn(msg): print(f"{C_YELLOW}[ros2gen] warning:{C_RESET} {msg}")
+def warn(msg): print(f"{C_YELLOW}[ros2gen] warning:{C_RESET} {msg}", file=sys.stderr)
 def die(msg):
     print(f"{C_RED}[ros2gen] error:{C_RESET} {msg}", file=sys.stderr)
     sys.exit(1)
@@ -1728,10 +1728,66 @@ def cmd_sync(a) -> None:
         print("[ros2gen] all build files are up to date")
 
 
+SKIP_DIRS = {"build", "install", "log", ".git", "__pycache__", "tools", "docs", "test", "tests"}
+
+
+def guess_kind(d: Path) -> str | None:
+    """What kind of package a folder without package.xml looks like."""
+    if (d / "src").is_dir() and any((d / "src").rglob("*.cpp")):
+        return "cpp"
+    if (d / d.name).is_dir() and any((d / d.name).glob("*.py")):
+        return "python"
+    if any((d / sub).is_dir() and any((d / sub).iterdir()) for sub in ("msg", "srv", "action")):
+        return "interfaces"
+    return None
+
+
+def create_missing_packages(root: Path) -> list[Path]:
+    """A folder with code but no package.xml becomes a package automatically.
+
+    Looks at folders up to two levels below `root` (src/<pkg> or src/<group>/<pkg>)
+    that are not inside, and do not contain, an existing package.
+    """
+    made = []
+    existing = all_packages(root)
+
+    def inside_pkg(d: Path) -> bool:
+        return any(d == p or p in d.parents or d in p.parents for p in existing)
+
+    candidates = [d for d in root.iterdir() if d.is_dir()] if root.is_dir() else []
+    candidates += [g for d in list(candidates) if d.is_dir() and d.name not in SKIP_DIRS
+                   for g in d.iterdir() if g.is_dir()]
+    for d in candidates:
+        if d.name in SKIP_DIRS or d.name.startswith(".") or (d / "COLCON_IGNORE").exists():
+            continue
+        if (d / "package.xml").exists() or inside_pkg(d):
+            continue
+        kind = guess_kind(d)
+        if not kind:
+            continue
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", d.name):
+            warn(f"{d} looks like a package but '{d.name}' is not a valid ROS package name "
+                 f"(lowercase letters, digits, underscores). Rename it and run sync again.")
+            continue
+        deps = {"cpp": ["rclcpp"], "python": ["rclpy"], "interfaces": []}[kind]
+        bt = "ament_python" if kind == "python" else "ament_cmake"
+        test_dep = "python3-pytest" if kind == "python" else "ament_lint_auto"
+        write_new(d / "package.xml", PKG_XML.format(
+            name=d.name, description="TODO: package description", email="todo@todo.todo",
+            maintainer=os.environ.get("USER", "maintainer"), license="Apache-2.0",
+            buildtool=bt, deps="".join(f"  <depend>{x}</depend>\n" for x in deps),
+            test_dep=test_dep, build_type=bt))
+        info(f"new {kind} package detected: {d.name}")
+        made.append(d)
+        existing.append(d)
+    return made
+
+
 def _do_sync(a) -> None:
     if a.all:
         root = Path(a.package or ".").resolve()
-        pkgs = all_packages(root)
+        create_missing_packages(root)
+        pkgs = [p for p in all_packages(root) if (p / "package.xml").exists()]
         if not pkgs:
             die(f"no packages under {root}")
         for p in pkgs:
@@ -1769,6 +1825,11 @@ def cmd_watch(a) -> None:
     try:
         while True:
             time.sleep(a.interval)
+            if a.all or not (root / "package.xml").exists():
+                for newp in create_missing_packages(root):
+                    sync(newp)
+                    pkgs.append(newp)
+                    snaps[newp] = snapshot([newp])
             for p in pkgs:
                 s = snapshot([p])
                 if s != snaps[p]:
@@ -1843,6 +1904,7 @@ def cmd_setup_team(a) -> None:
     wf.write_text(WORKFLOW.format(src=src))
     info(f"wrote {wf}")
     cmd_install_hook(argparse.Namespace(repo=str(root)))
+    create_missing_packages((root / src).resolve())
     for p in all_packages((root / src).resolve()):
         sync(p)
     print(f"""

@@ -134,6 +134,7 @@ not ROS packages). For those, `ros2gen add dep` still works.
 | `setup-team [<repo>]` | Copies the tool into the repo and adds the git hook and the GitHub check |
 | `install-hook [<repo>]` | Turns on the shared git hook in a fresh clone |
 | `watch [<path>] [--interval 1]` | Runs `sync` automatically on every file change |
+| `ui [--demo] [--port 8642]` | Opens the dashboard (needs the `ui` extra, see below) |
 
 ## Node templates (`--template`)
 
@@ -190,6 +191,58 @@ install(TARGETS talker DESTINATION lib/${PROJECT_NAME})
 **Existing packages** (for example made with `ros2 pkg create`) work too. The first
 `sync` adds the block before `if(BUILD_TESTING)` / `ament_package()`, skips any
 executable you already wrote by hand, and keeps hand-written `console_scripts`.
+
+## Dashboard (`ros2gen ui`)
+
+A local web dashboard for a **running** ROS 2 system. Everything is done with
+buttons; the only command is the one that opens it.
+
+```bash
+source /opt/ros/$ROS_DISTRO/setup.bash && source ~/ros2_ws/install/setup.bash
+pipx install --system-site-packages 'ros2gen[ui] @ git+https://github.com/ydkishore30/ros2gen'
+ros2gen ui            # opens http://127.0.0.1:8642 in your browser
+ros2gen ui --demo     # fake robot, no ROS needed: try the UI first
+```
+
+`--system-site-packages` lets the dashboard use the `rclpy` that came with ROS.
+It is an optional extra: plain `pipx install ros2gen` stays a single
+standard-library file for the build-file sync.
+
+| Tab | What it does |
+|---|---|
+| **Monitor** | Live nodes, topics (type, Hz, bandwidth), services and actions. Click a topic to see live messages. Click a node to see what it publishes, subscribes to and serves, and to run lifecycle transitions (configure, activate, …). Start any executable or launch file of your workspace with one click, see its log, and stop it (Ctrl-C to the whole process group). |
+| **Threads** | *Callbacks (ros2_tracing)*: per process the executor (single- or multi-threaded, from the threads that ran callbacks), callback groups (inferred from what overlapped), and per callback count / Hz / mean / p95 / max time. A timeline with one row per thread shows each callback run and the executor waits. Warnings for timers that overrun their period, busy threads, and rare slow runs. *Thread states (/proc)*: works without tracing, for any ROS process: per-thread CPU and a running / sleeping / blocked-in-I/O timeline. |
+| **Record** | Tick nodes and the dashboard records only the topics those nodes publish (and optionally subscribe to), plus any topics you tick. Record / Pause / Resume / Stop. Bags go to `~/ros2gen_bags/<time>_<name>/`. |
+| **Claude** (side panel) | Ask about your system. Each message includes a snapshot of the graph, rates, logs of processes you started, thread results and recording state (button *What Claude sees* shows it). Nothing is sent until you press Send. Put your Anthropic API key in *Settings* (saved to `~/.config/ros2gen/ui.json`, mode 600) or set `ANTHROPIC_API_KEY`. Model: `claude-opus-5-5`. |
+
+![Monitor](docs/img/monitor.png)
+![Threads](docs/img/threads.png)
+![Record](docs/img/record.png)
+
+### Thread tracking needs ros2_tracing (LTTng)
+
+```bash
+sudo apt install lttng-tools liblttng-ust-dev python3-lttng python3-babeltrace babeltrace2
+```
+
+* **Jazzy**: that is enough; the ROS binaries already contain the tracepoints. Check with `ros2 run tracetools status`.
+* **Humble**: the apt packages are built *without* tracepoints. Build `tracetools` once in your workspace:
+  `cd ~/ros2_ws/src && git clone -b humble https://github.com/ros2/ros2_tracing.git && cd .. && colcon build --packages-up-to tracetools`.
+
+The dashboard says what is missing if tracing doesn't work, and the */proc* view works meanwhile.
+Start tracing **before** starting the nodes so callback names and topics are captured. While
+tracing, results refresh every ~2 s (the LTTng session is rotated and each chunk is read).
+
+### Dashboard limits (v1)
+
+* Pause on **Humble**: its recorder has no pause service, so Pause closes the current bag and
+  Resume starts `part_2`, `part_3`, … in the same folder. Jazzy uses the real `~/pause` / `~/resume`.
+* Only nodes started from the dashboard (or lifecycle nodes) can be stopped from it.
+* Callback groups are **inferred** (rclcpp has no tracepoint for them). Python (rclpy) nodes on
+  Humble have no callback tracepoints, so for them use the /proc view.
+* Topic rates come from one best-effort subscription per topic (up to 300). Turn it off in
+  Settings on very large systems.
+* The dashboard listens on 127.0.0.1 only and every request needs a per-run token.
 
 ## Option B: no tool at all (`templates/CMakeLists.auto.txt`)
 

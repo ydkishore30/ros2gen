@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ros2gen-token" content="__TOKEN__">
+<title>ros2gen dashboard</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">ros2gen <span>dashboard</span></div>
+  <nav id="tabs">
+    <button data-tab="monitor" class="active">Monitor</button>
+    <button data-tab="threads">Threads</button>
+    <button data-tab="record">Record</button>
+  </nav>
+  <div class="spacer"></div>
+  <span id="backend-badge" class="badge">connecting…</span>
+  <span id="rec-badge" class="badge rec hidden">● REC</span>
+  <button id="btn-settings" class="ghost" title="Settings">Settings</button>
+  <button id="btn-chat-toggle" class="ghost" title="Show or hide Claude">Claude</button>
+</header>
+
+<div id="layout">
+<main>
+  <!-- ======================= MONITOR ======================= -->
+  <section id="tab-monitor" class="tab active">
+    <div class="cols3">
+      <div class="col">
+        <div class="card grow">
+          <div class="card-h">Nodes <span id="node-count" class="muted"></span>
+            <label class="right small"><input type="checkbox" id="show-hidden"> hidden</label></div>
+          <input id="node-filter" class="filter" placeholder="filter nodes">
+          <ul id="node-list" class="list"></ul>
+        </div>
+        <div class="card">
+          <div class="card-h">Start from workspace</div>
+          <input id="launch-filter" class="filter" placeholder="filter executables / launch files">
+          <ul id="launch-list" class="list short"></ul>
+          <div class="card-h sub">Started here</div>
+          <ul id="proc-list" class="list short"></ul>
+        </div>
+      </div>
+      <div class="col grow">
+        <div class="card grow">
+          <div class="subtabs" id="graph-subtabs">
+            <button data-sub="topics" class="active">Topics <span id="cnt-topics"></span></button>
+            <button data-sub="services">Services <span id="cnt-services"></span></button>
+            <button data-sub="actions">Actions <span id="cnt-actions"></span></button>
+            <input id="table-filter" class="filter inline" placeholder="filter">
+          </div>
+          <div class="table-wrap"><table id="graph-table"></table></div>
+        </div>
+      </div>
+      <div class="col side">
+        <div class="card grow" id="detail">
+          <div class="empty">Click a node or a topic to see details and live messages.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= THREADS ======================= -->
+  <section id="tab-threads" class="tab">
+    <div class="card">
+      <div class="row">
+        <div>
+          <div class="card-h">Thread tracking</div>
+          <div class="muted small">Two views: <b>Callbacks</b> uses ros2_tracing (LTTng) to show which callback ran on
+            which executor thread and how long it took. <b>Thread states</b> samples /proc and works for any process,
+            no tracing needed.</div>
+        </div>
+        <div class="spacer"></div>
+        <div class="seg" id="thread-mode">
+          <button data-mode="trace" class="active">Callbacks (ros2_tracing)</button>
+          <button data-mode="proc">Thread states (/proc)</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="trace-pane">
+      <div class="card">
+        <div class="row">
+          <button id="trace-start" class="primary">Start tracing</button>
+          <button id="trace-stop" class="danger" disabled>Stop</button>
+          <span id="trace-status" class="muted"></span>
+          <div class="spacer"></div>
+          <button id="trace-ask" class="ghost">Ask Claude about these threads</button>
+        </div>
+        <div class="muted small">Tip: start tracing <b>before</b> you start (or restart) the nodes, so callback names
+          and topics are captured. Callbacks of nodes already running show as addresses.</div>
+        <div id="trace-problems"></div>
+      </div>
+      <div id="trace-warnings"></div>
+      <div id="trace-procs" class="grid-cards"></div>
+      <div class="card">
+        <div class="card-h">Timeline <span class="muted small">one row per thread · scroll to zoom · drag to pan · grey = waiting for work</span>
+          <button id="tl-trace-fit" class="ghost right small">Fit</button></div>
+        <canvas id="tl-trace" class="timeline"></canvas>
+      </div>
+      <div class="card">
+        <div class="card-h">Callbacks <span class="muted small">execution time per callback</span></div>
+        <div class="table-wrap"><table id="cb-table"></table></div>
+      </div>
+    </div>
+
+    <div id="proc-pane" class="hidden">
+      <div class="card">
+        <div class="row">
+          <label>Process
+            <select id="proc-select"></select></label>
+          <button id="proc-refresh" class="ghost">Refresh list</button>
+          <label class="small"><input type="checkbox" id="proc-live" checked> live</label>
+          <div class="spacer"></div>
+          <button id="proc-ask" class="ghost">Ask Claude about these threads</button>
+        </div>
+        <div class="muted small">Green = running on a CPU, grey = sleeping (waiting for work or a lock),
+          red = blocked in I/O. Sampled 100 times a second; very short callbacks can be missed.</div>
+      </div>
+      <div class="card">
+        <div class="card-h">Threads <span id="proc-summary" class="muted small"></span></div>
+        <div class="table-wrap"><table id="thr-table"></table></div>
+      </div>
+      <div class="card">
+        <div class="card-h">Timeline (last 10 s)</div>
+        <canvas id="tl-proc" class="timeline"></canvas>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= RECORD ======================= -->
+  <section id="tab-record" class="tab">
+    <div class="cols3">
+      <div class="col">
+        <div class="card grow">
+          <div class="card-h">Pick nodes <span class="muted small">records what they publish and subscribe to</span></div>
+          <input id="rec-node-filter" class="filter" placeholder="filter nodes">
+          <ul id="rec-nodes" class="list checks"></ul>
+          <label class="small"><input type="checkbox" id="rec-include-subs" checked> include topics the node subscribes to</label>
+        </div>
+      </div>
+      <div class="col grow">
+        <div class="card grow">
+          <div class="card-h">…and/or pick topics</div>
+          <input id="rec-topic-filter" class="filter" placeholder="filter topics">
+          <ul id="rec-topics" class="list checks"></ul>
+        </div>
+      </div>
+      <div class="col side">
+        <div class="card">
+          <div class="card-h">Recording</div>
+          <label>Name <input id="rec-name" placeholder="e.g. corridor_test"></label>
+          <div id="rec-preview" class="muted small"></div>
+          <div class="row">
+            <button id="rec-start" class="primary rec-btn">● Record</button>
+            <button id="rec-pause" disabled>Pause</button>
+            <button id="rec-stop" class="danger" disabled>Stop</button>
+          </div>
+          <div id="rec-status"></div>
+        </div>
+        <div class="card grow">
+          <div class="card-h">Recordings <span id="rec-dir" class="muted small"></span></div>
+          <ul id="rec-list" class="list"></ul>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ======================= CHAT ======================= -->
+<aside id="chat">
+  <div class="chat-h">
+    <b>Claude</b>
+    <span class="muted small" id="chat-model"></span>
+    <div class="spacer"></div>
+    <button id="chat-ctx" class="ghost small">What Claude sees</button>
+    <button id="chat-new" class="ghost small">New chat</button>
+  </div>
+  <div id="chat-log">
+    <div class="chat-hint">Ask about your running system: “why is /scan only 5 Hz?”, “which node is slow?”,
+      “make the controller use a MultiThreadedExecutor”. Nothing is sent until you press Send; each message
+      includes a snapshot of the graph (see <i>What Claude sees</i>).</div>
+  </div>
+  <form id="chat-form">
+    <textarea id="chat-input" rows="3" placeholder="Ask Claude… (Enter to send, Shift+Enter for a new line)"></textarea>
+    <button class="primary" id="chat-send">Send</button>
+  </form>
+</aside>
+</div>
+
+<!-- ======================= MODALS ======================= -->
+<div id="modal" class="modal hidden"><div class="modal-box">
+  <div class="modal-h"><b id="modal-title"></b><button class="ghost" id="modal-close">Close</button></div>
+  <div id="modal-body"></div>
+</div></div>
+
+<div id="tooltip" class="tooltip hidden"></div>
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

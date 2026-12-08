@@ -1,0 +1,82 @@
+# Zero-tool option: a CMakeLists.txt you never edit again.
+# Drop this into a C++ package, change project(), and in package.xml use
+#   <buildtool_depend>ament_cmake_auto</buildtool_depend>
+# (plus rosidl_default_generators / rosidl_default_runtime if you have msg/srv/action).
+#
+# Every src/*.cpp with `int main(` becomes a node, every other src/*.cpp goes into
+# one shared library, msg/srv/action files are generated, and launch/config/... are
+# installed. Dependencies come from package.xml. Re-run colcon build after adding a
+# file (CONFIGURE_DEPENDS makes CMake notice new files on the next build).
+cmake_minimum_required(VERSION 3.8)
+project(my_package)   # <-- change to your package name
+
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+find_package(ament_cmake_auto REQUIRED)
+ament_auto_find_build_dependencies()   # find_package() for every dep in package.xml
+
+# ---- Interfaces: msg/*.msg srv/*.srv action/*.action ---------------------
+file(GLOB _ifaces RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS
+  msg/*.msg srv/*.srv action/*.action)
+if(_ifaces)
+  find_package(rosidl_default_generators REQUIRED)
+  # Only pass deps that are interface packages (they export <pkg>_IDL_FILES).
+  set(_iface_deps "")
+  foreach(_dep ${${PROJECT_NAME}_BUILD_DEPENDS})
+    if(DEFINED ${_dep}_IDL_FILES)
+      list(APPEND _iface_deps ${_dep})
+    endif()
+  endforeach()
+  rosidl_generate_interfaces(${PROJECT_NAME} ${_ifaces} DEPENDENCIES ${_iface_deps})
+  rosidl_get_typesupport_target(_ts ${PROJECT_NAME} rosidl_typesupport_cpp)
+  ament_export_dependencies(rosidl_default_runtime)
+endif()
+
+# ---- Sources: nodes (have main) vs library code ---------------------------
+file(GLOB_RECURSE _srcs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+set(_nodes "")
+set(_lib_srcs "")
+foreach(_src ${_srcs})
+  file(READ ${_src} _content)
+  if(_content MATCHES "int[ \t\r\n]+main[ \t\r\n]*\\(")
+    list(APPEND _nodes ${_src})
+  else()
+    list(APPEND _lib_srcs ${_src})
+  endif()
+endforeach()
+
+if(_lib_srcs)
+  ament_auto_add_library(${PROJECT_NAME}_core SHARED ${_lib_srcs})
+  if(_ifaces)
+    target_link_libraries(${PROJECT_NAME}_core "${_ts}")
+  endif()
+endif()
+
+foreach(_src ${_nodes})
+  get_filename_component(_name ${_src} NAME_WE)
+  ament_auto_add_executable(${_name} ${_src})   # links ${PROJECT_NAME}_core automatically
+  if(_ifaces)
+    target_link_libraries(${_name} "${_ts}")
+  endif()
+endforeach()
+
+# ---- Data folders ---------------------------------------------------------
+set(_share "")
+foreach(_d launch config urdf rviz meshes worlds maps params)
+  if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${_d})
+    list(APPEND _share ${_d})
+  endif()
+endforeach()
+
+if(BUILD_TESTING)
+  find_package(ament_lint_auto REQUIRED)
+  ament_lint_auto_find_test_dependencies()
+endif()
+
+if(_share)
+  ament_auto_package(INSTALL_TO_SHARE ${_share})
+else()
+  ament_auto_package()
+endif()

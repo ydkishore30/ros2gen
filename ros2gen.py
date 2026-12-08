@@ -40,7 +40,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 def BEGIN_(tag: str) -> str:
     return f">>> ros2gen managed: {tag} (auto-generated, do not edit) >>>"
@@ -69,7 +69,9 @@ if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
     C_RESET = C_GREEN = C_YELLOW = C_RED = C_CYAN = ""
 
 
-def info(msg): print(f"{C_GREEN}[ros2gen]{C_RESET} {msg}")
+def info(msg):
+    if not QUIET:
+        print(f"{C_GREEN}[ros2gen]{C_RESET} {msg}")
 def warn(msg): print(f"{C_YELLOW}[ros2gen] warning:{C_RESET} {msg}")
 def die(msg):
     print(f"{C_RED}[ros2gen] error:{C_RESET} {msg}", file=sys.stderr)
@@ -89,21 +91,37 @@ def camel(name: str) -> str:
     return "".join(p[:1].upper() + p[1:] for p in re.split(r"[_\-\s]+", name) if p)
 
 
+# --check / --list-changed support: record what would change instead of writing.
+CHECK_ONLY = False
+QUIET = False
+CHANGED: list[Path] = []
+
+
+def _record(path: Path, verb: str) -> None:
+    CHANGED.append(path)
+    if CHECK_ONLY:
+        print(f"{C_YELLOW}[ros2gen] out of date:{C_RESET} {path} ({verb})")
+    elif not QUIET:
+        info(f"{verb} {path}")
+
+
 def write_new(path: Path, text: str, force: bool = False) -> bool:
     if path.exists() and not force:
         warn(f"{path} already exists, not overwriting (use --force)")
         return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
-    info(f"created {path}")
+    if not CHECK_ONLY:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _record(path, "created")
     return True
 
 
 def write_if_changed(path: Path, text: str) -> bool:
     if path.exists() and path.read_text() == text:
         return False
-    path.write_text(text)
-    info(f"updated {path}")
+    if not CHECK_ONLY:
+        path.write_text(text)
+    _record(path, "updated")
     return True
 
 
@@ -511,8 +529,45 @@ def detect_code_deps(pkg: Path, pxml: PackageXml) -> None:
         pxml.save()
 
 
+def repair(pkg: Path, pxml: PackageXml) -> None:
+    """Create the small files people forget, so a package always builds."""
+    name = pxml.name
+    if "<build_type>" not in pxml.text:
+        bt = "ament_python" if (pkg / "setup.py").exists() and not (pkg / "CMakeLists.txt").exists() \
+            else "ament_cmake"
+        if "<export>" in pxml.text:
+            pxml.text = re.sub(r"<export>", f"<export>\n    <build_type>{bt}</build_type>", pxml.text, count=1)
+        else:
+            pxml.text = re.sub(r"^([ \t]*)</package>",
+                               f"  <export>\n    <build_type>{bt}</build_type>\n  </export>\n</package>",
+                               pxml.text, count=1, flags=re.M)
+        pxml.save()
+    fmt = dict(name=name, description="TODO: package description", email="todo@todo.todo",
+               maintainer=os.environ.get("USER", "maintainer"), license="Apache-2.0")
+    if pxml.build_type == "ament_python":
+        write_new(pkg / "resource" / name, "") if not (pkg / "resource" / name).exists() else None
+        if not (pkg / name / "__init__.py").exists():
+            write_new(pkg / name / "__init__.py", "")
+        if not (pkg / "setup.cfg").exists():
+            write_new(pkg / "setup.cfg", SETUP_CFG.format(name=name))
+        if not (pkg / "setup.py").exists():
+            write_new(pkg / "setup.py", SETUP_PY.format(df_begin=DF_BEGIN, df_end=DF_END,
+                                                        ep_begin=EP_BEGIN, ep_end=EP_END, **fmt))
+        if not pxml.has_any_dep("rclpy") and (pkg / name).is_dir() and any(
+                "rclpy" in f.read_text(errors="ignore") for f in (pkg / name).rglob("*.py")):
+            pxml.add("depend", "rclpy")
+            pxml.save()
+    else:
+        if not (pkg / "CMakeLists.txt").exists():
+            write_new(pkg / "CMakeLists.txt", CMAKE.format(name=name, begin=BEGIN, end=END))
+        if not pxml.has("buildtool_depend", "ament_cmake") and pxml.build_type == "ament_cmake":
+            pxml.add("buildtool_depend", "ament_cmake")
+            pxml.save()
+
+
 def sync(pkg: Path) -> None:
     pxml = PackageXml(pkg / "package.xml")
+    repair(pkg, pxml)
     detect_code_deps(pkg, pxml)
     bt = pxml.build_type
     if bt == "ament_python":
@@ -1658,6 +1713,22 @@ def cmd_add(a) -> None:
 
 
 def cmd_sync(a) -> None:
+    global CHECK_ONLY, QUIET
+    CHECK_ONLY = a.check
+    QUIET = a.list_changed
+    _do_sync(a)
+    if a.list_changed:
+        for p in dict.fromkeys(CHANGED):
+            print(p)
+    if a.check:
+        if CHANGED:
+            print(f"{C_RED}[ros2gen] {len(set(CHANGED))} file(s) out of date. "
+                  f"Run `ros2gen sync --all` and commit the result.{C_RESET}")
+            sys.exit(1)
+        print("[ros2gen] all build files are up to date")
+
+
+def _do_sync(a) -> None:
     if a.all:
         root = Path(a.package or ".").resolve()
         pkgs = all_packages(root)
@@ -1711,6 +1782,77 @@ def cmd_watch(a) -> None:
         print()
 
 
+HOOK = """#!/bin/sh
+# Installed by ros2gen setup-team. Keeps CMakeLists.txt / package.xml / setup.py in sync
+# on every commit and stages whatever it fixed.
+root="$(git rev-parse --show-toplevel)"
+changed="$(python3 "$root/tools/ros2gen.py" sync --all "$root/{src}" --list-changed)" || exit 1
+if [ -n "$changed" ]; then
+  echo "$changed" | while IFS= read -r f; do git add -- "$f"; done
+  echo "[ros2gen] updated and staged:"
+  echo "$changed" | sed 's/^/  /'
+fi
+"""
+
+WORKFLOW = """name: ros2gen check
+on: [push, pull_request]
+jobs:
+  build-files-in-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: CMakeLists.txt, package.xml and setup.py match the code
+        run: python3 tools/ros2gen.py sync --all {src} --check
+"""
+
+
+def git_root(path: str) -> Path:
+    p = Path(path).resolve()
+    for cand in [p, *p.parents]:
+        if (cand / ".git").exists():
+            return cand
+    die(f"{p} is not inside a git repository (run `git init` first)")
+
+
+def cmd_install_hook(a) -> None:
+    import subprocess
+    root = git_root(a.repo)
+    if not (root / ".githooks" / "pre-commit").exists():
+        die("no .githooks/pre-commit here; run `ros2gen setup-team` once in this repo first")
+    subprocess.run(["git", "-C", str(root), "config", "core.hooksPath", ".githooks"], check=True)
+    info("git hook active: build files are synced and staged on every commit")
+
+
+def cmd_setup_team(a) -> None:
+    import shutil
+    root = git_root(a.repo)
+    src = a.src if a.src is not None else ("src" if (root / "src").is_dir() else ".")
+    tools = root / "tools" / "ros2gen.py"
+    tools.parent.mkdir(exist_ok=True)
+    if Path(__file__).resolve() != tools.resolve():
+        shutil.copyfile(__file__, tools)
+    tools.chmod(0o755)
+    info(f"copied ros2gen to {tools} (teammates need nothing installed)")
+    hook = root / ".githooks" / "pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(HOOK.format(src=src))
+    hook.chmod(0o755)
+    info(f"wrote {hook}")
+    wf = root / ".github" / "workflows" / "ros2gen.yml"
+    wf.parent.mkdir(parents=True, exist_ok=True)
+    wf.write_text(WORKFLOW.format(src=src))
+    info(f"wrote {wf}")
+    cmd_install_hook(argparse.Namespace(repo=str(root)))
+    for p in all_packages((root / src).resolve()):
+        sync(p)
+    print(f"""
+Done. Commit tools/, .githooks/ and .github/ to the repo.
+Each teammate runs this once after cloning:
+    python3 tools/ros2gen.py install-hook
+After that, every commit fixes and stages the build files automatically,
+and GitHub fails any push or pull request whose build files are out of date.""")
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="ros2gen", description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1744,7 +1886,20 @@ def main(argv=None) -> None:
     s = sub.add_parser("sync", help="rescan a package and rewrite the managed blocks")
     s.add_argument("package", nargs="?", help="package name/path, or workspace path with --all")
     s.add_argument("--all", action="store_true", help="sync every package under the path")
+    s.add_argument("--check", action="store_true",
+                   help="change nothing; exit 1 if any file is out of date (for CI)")
+    s.add_argument("--list-changed", action="store_true",
+                   help="print only the paths that were changed (for git hooks)")
     s.set_defaults(func=cmd_sync)
+
+    t = sub.add_parser("setup-team", help="make a workspace repo enforce ros2gen for everyone")
+    t.add_argument("repo", nargs="?", default=".", help="root of the git repo (default: .)")
+    t.add_argument("--src", default=None, help="folder with the packages (default: src/ if it exists, else repo root)")
+    t.set_defaults(func=cmd_setup_team)
+
+    h = sub.add_parser("install-hook", help="turn on the shared git hook in this clone (run once after cloning)")
+    h.add_argument("repo", nargs="?", default=".")
+    h.set_defaults(func=cmd_install_hook)
 
     w = sub.add_parser("watch", help="sync automatically whenever files change")
     w.add_argument("package", nargs="?", help="package or workspace path (default: .)")

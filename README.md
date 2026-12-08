@@ -19,6 +19,38 @@ The repo is private, so each teammate needs read access on GitHub and git signed
 
 No pipx? It is one file: copy `ros2gen.py` to `~/.local/bin/ros2gen` and `chmod +x` it.
 
+## Use it in a team (nobody has to remember anything)
+
+Run this once in your workspace git repo:
+
+```bash
+ros2gen setup-team ~/ros2_ws      # finds src/ on its own
+git add tools .githooks .github && git commit -m "Enforce ros2gen"
+```
+
+That commits three things:
+
+| File | What it does |
+|---|---|
+| `tools/ros2gen.py` | a copy of the tool, so teammates install nothing |
+| `.githooks/pre-commit` | on every commit, syncs all packages and stages what it fixed |
+| `.github/workflows/ros2gen.yml` | GitHub fails any push or PR whose build files are out of date |
+
+Each teammate runs one command after cloning:
+
+```bash
+python3 tools/ros2gen.py install-hook
+```
+
+From then on a teammate can just write `src/my_node.cpp` or `my_pkg/my_node.py`
+and commit. The hook registers the node, adds dependencies it finds in the code,
+recreates forgotten files (`setup.cfg`, `resource/<pkg>`, `__init__.py`,
+`CMakeLists.txt`, `<build_type>`), and puts all of it in the same commit. If someone
+skips the hook (`--no-verify`, or never ran `install-hook`), CI catches it.
+
+To update the tool for everyone, run `ros2gen setup-team` again with the new version
+and commit `tools/ros2gen.py`.
+
 ## Typical workflow
 
 ```bash
@@ -77,7 +109,9 @@ not ROS packages). For those, `ros2gen add dep` still works.
 | `add msg\|srv\|action <pkg> <Name...> [--fields "a;b;---;c"]` | Interface file, rosidl setup in CMake + package.xml |
 | `add dep <pkg> <dep...>` | Adds `<depend>` to package.xml, CMake picks it up |
 | `add launch <pkg> [name]` | `launch/<name>.launch.py` that starts every node in the package |
-| `sync [<pkg>] [--all]` | Rescans and rewrites the managed blocks |
+| `sync [<pkg>] [--all] [--check] [--list-changed]` | Rescans, repairs missing files and rewrites the managed blocks. `--check` changes nothing and exits 1 if anything is out of date (CI) |
+| `setup-team [<repo>]` | Copies the tool into the repo and adds the git hook and the GitHub check |
+| `install-hook [<repo>]` | Turns on the shared git hook in a fresh clone |
 | `watch [<path>] [--interval 1]` | Runs `sync` automatically on every file change |
 
 ## Node templates (`--template`)
